@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSA Encryption Demonstration</title>
+<style>
+  :root {
+    --bg: #f3f4f6; --panel: #ffffff; --border: #d1d5db; --text: #1f2328; --muted: #57606a;
+    --accent: #3b82d4; --console-bg: #1e1e1e;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; gap: 8px; padding: 8px;
+    background: var(--bg); color: var(--text);
+    font: 14px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif;
+  }
+  .tabs { display: flex; gap: 4px; }
+  .tab {
+    padding: 6px 14px; border: 1px solid var(--border); border-bottom: none;
+    border-radius: 6px 6px 0 0; background: #e5e7eb; color: var(--text); cursor: pointer; font: inherit;
+  }
+  .tab.active { background: var(--panel); font-weight: 600; }
+  .tab:disabled { cursor: default; opacity: .6; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 0 6px 6px 6px;
+    padding: 12px; margin-top: -1px;
+  }
+  .panel[hidden] { display: none; }
+  .grid { display: grid; grid-template-columns: auto auto auto auto; gap: 8px 12px; align-items: center; justify-content: start; }
+  .grid .span { grid-column: 2 / span 3; }
+  input[type=number] { width: 100px; padding: 4px 6px; font: inherit; }
+  button.btn {
+    padding: 5px 12px; font: inherit; cursor: pointer; border: 1px solid var(--border);
+    border-radius: 4px; background: #f9fafb; color: var(--text);
+  }
+  button.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.btn:disabled { opacity: .5; cursor: default; }
+  .value { font-family: Menlo, Consolas, monospace; word-break: break-all; }
+  #countdown { font-size: 24px; font-weight: bold; color: #a23a9a; }
+  .console-wrap { display: flex; flex-direction: column; flex: 1; min-height: 160px; }
+  .console-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  #console {
+    flex: 1; overflow-y: auto; background: var(--console-bg); color: #d4d4d4; padding: 8px;
+    border-radius: 6px; font: 12px/1.45 Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  }
+  #console div { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .info { color: #d4d4d4; } .dim { color: #808080; } .head { color: #4fc1ff; font-weight: bold; }
+  .step { color: #dcdcaa; } .result { color: #ce9178; } .key { color: #c586c0; font-weight: bold; }
+  .good { color: #6a9955; } .error { color: #f44747; }
+</style>
+</head>
+<body>
+
+<div>
+  <div class="tabs" role="tablist">
+    <button class="tab active" id="tab1" role="tab">Mode 1: RSA Keys, Encrypt &amp; Decrypt</button>
+    <button class="tab" id="tab2" role="tab">Mode 2: Brute-Force Factoring</button>
+  </div>
+
+  <div class="panel" id="panel1">
+    <div class="grid">
+      <label for="bits">Prime size (bits each):</label>
+      <input type="number" id="bits" min="6" max="64" value="12">
+      <button class="btn primary" id="run1">Generate keys, encrypt &amp; decrypt</button>
+      <span></span>
+
+      <label for="delay">Delay between steps (ms):</label>
+      <input type="number" id="delay" min="0" max="2000" value="150">
+      <button class="btn" id="stop1" disabled>Stop</button>
+      <span></span>
+    </div>
+  </div>
+
+  <div class="panel" id="panel2" hidden>
+    <div class="grid">
+      <label for="digits">Digits in number (2-100):</label>
+      <input type="number" id="digits" min="2" max="100" value="14">
+      <button class="btn primary" id="run2">Create number &amp; start guessing</button>
+      <button class="btn" id="stop2" disabled>Stop</button>
+
+      <span>Estimated time (worst case):</span>
+      <span class="value span" id="est">-</span>
+
+      <span>Countdown:</span>
+      <span class="value span" id="countdown">-</span>
+
+      <span>Guesses so far:</span>
+      <span class="value span" id="guesses">-</span>
+    </div>
+  </div>
+</div>
+
+<div class="console-wrap">
+  <div class="console-head">
+    <strong>Live console</strong>
+    <button class="btn" id="clear">Clear console</button>
+  </div>
+  <div id="console"></div>
+</div>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Number theory helpers (BigInt)
+// ---------------------------------------------------------------------------
+const SMALL_PRIMES = [2n, 3n, 5n, 7n, 11n, 13n, 17n, 19n, 23n, 29n, 31n, 37n];
+
+function randBits(bits) {
+  const bytes = new Uint8Array(Math.ceil(bits / 8));
+  crypto.getRandomValues(bytes);
+  let r = 0n;
+  for (const b of bytes) r = (r << 8n) | BigInt(b);
+  return r & ((1n << BigInt(bits)) - 1n);
+}
+
+// Uniform random integer in [0, n)
+function randBelow(n) {
+  const bits = n.toString(2).length;
+  let r;
+  do { r = randBits(bits); } while (r >= n);
+  return r;
+}
+
+// Python-style randrange(lo, hi): lo <= x < hi
+function randRange(lo, hi) { return lo + randBelow(hi - lo); }
+
+function modPow(base, exp, mod) {
+  let result = 1n;
+  base %= mod;
+  while (exp > 0n) {
+    if (exp & 1n) result = result * base % mod;
+    base = base * base % mod;
+    exp >>= 1n;
+  }
+  return result;
+}
+
+function gcd(a, b) {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+function isqrt(n) {
+  if (n < 2n) return n;
+  let x = n, y = (x + 1n) >> 1n;
+  while (y < x) { x = y; y = (x + n / x) >> 1n; }
+  return x;
+}
+
+// Returns [isProbablyPrime, explanation]
+function millerRabin(n) {
+  if (n < 2n) return [false, "less than 2"];
+  for (const sp of SMALL_PRIMES) {
+    if (n === sp) return [true, "is a small prime"];
+    if (n % sp === 0n) return [false, `divisible by ${sp}`];
+  }
+  let d = n - 1n, s = 0;
+  while (d % 2n === 0n) { d /= 2n; s++; }
+  let bases = SMALL_PRIMES;
+  if (n > 10n ** 24n) {
+    bases = SMALL_PRIMES.slice();
+    for (let i = 0; i < 8; i++) bases.push(randRange(2n, n - 1n));
+  }
+  for (const a of bases) {
+    if (a >= n - 1n) continue;
+    let x = modPow(a, d, n);
+    if (x === 1n || x === n - 1n) continue;
+    let composite = true;
+    for (let i = 0; i < s - 1; i++) {
+      x = x * x % n;
+      if (x === n - 1n) { composite = false; break; }
+    }
+    if (composite) return [false, `Miller-Rabin witness a=${a} proves it composite`];
+  }
+  return [true, `passed Miller-Rabin with ${bases.length} bases`];
+}
+
+// ---------------------------------------------------------------------------
+// Formatting helpers
+// ---------------------------------------------------------------------------
+const pad2 = (x) => String(x).padStart(2, "0");
+const fmtInt = (x) => Number(x).toLocaleString("en-US", { maximumFractionDigits: 0 });
+const sci = (x, digits = 3) => x.toExponential(digits).replace(/e([+-])(\d)$/, "e$10$2");
+
+function formatDuration(seconds) {
+  if (seconds < 0) seconds = 0;
+  if (seconds < 60) return `${seconds.toFixed(1)} s`;
+  const hms = (t) => `${pad2(Math.floor(t / 3600))}:${pad2(Math.floor((t % 3600) / 60))}:${pad2(t % 60)}`;
+  if (seconds < 86400) return hms(Math.floor(seconds));
+  const days = seconds / 86400;
+  if (days < 365.25 * 1000) {
+    if (days < 365.25) {
+      const t = Math.floor(seconds);
+      return `${Math.floor(t / 86400)}d ${hms(t % 86400)}`;
+    }
+    return `${(days / 365.25).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} years`;
+  }
+  const years = days / 365.25;
+  const exp = Math.floor(Math.log10(years));
+  return `${(years / 10 ** exp).toFixed(2)} x 10^${exp} years`;
+}
+
+// ---------------------------------------------------------------------------
+// Console + run control
+// ---------------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const consoleEl = $("console");
+const MAX_LINES = 5000;
+const STOP = Symbol("stop");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function say(text = "", kind = "info") {
+  const line = document.createElement("div");
+  line.className = kind;
+  line.textContent = text === "" ? "\u00a0" : text;
+  consoleEl.appendChild(line);
+  while (consoleEl.childElementCount > MAX_LINES) consoleEl.removeChild(consoleEl.firstChild);
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+}
+
+// Wait up to ms, in small slices so Stop stays responsive.
+async function pause(job, ms) {
+  if (ms <= 0) {
+    const now = performance.now();
+    if (now - job.lastYield > 16) { await sleep(0); job.lastYield = performance.now(); }
+    return;
+  }
+  const end = performance.now() + ms;
+  while (!job.stopped) {
+    const left = end - performance.now();
+    if (left <= 0) break;
+    await sleep(Math.min(left, 25));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Mode 1: RSA walkthrough
+// ---------------------------------------------------------------------------
+async function runRSA(job, bits, delay) {
+  const step = async (text, kind = "info") => {
+    say(text, kind);
+    await pause(job, delay);
+    if (job.stopped) throw STOP;
+  };
+
+  const genPrime = async (label, exclude = null) => {
+    await step(`Searching for a random ${bits}-bit prime ${label} ...`, "step");
+    for (;;) {
+      const cand = randBits(bits) | (1n << BigInt(bits - 1)) | 1n;
+      if (cand === exclude) continue;
+      const [ok, why] = millerRabin(cand);
+      await step(`   candidate ${cand}: ${ok ? "PRIME" : "composite"} (${why})`, ok ? "good" : "dim");
+      if (ok) return cand;
+    }
+  };
+
+  // Left-to-right square-and-multiply, logging every step.
+  const modPowVerbose = async (base, exp, mod) => {
+    const b = exp.toString(2);
+    await step(`   exponent in binary = ${b}  (${b.length} bits)`, "dim");
+    let result = 1n;
+    for (let i = 0; i < b.length; i++) {
+      result = (result * result) % mod;
+      let line = `   bit ${i + 1}/${b.length} = ${b[i]}: square -> result^2 mod n = ${result}`;
+      if (b[i] === "1") {
+        result = (result * base) % mod;
+        line += ` ; multiply by base -> ${result}`;
+      }
+      await step(line, "dim");
+    }
+    return result;
+  };
+
+  say("=".repeat(70), "head");
+  say("MODE 1: RSA key generation, encryption and decryption", "head");
+  say("=".repeat(70), "head");
+
+  // Step 1: primes
+  say("STEP 1: Generate two random primes p and q", "head");
+  const p = await genPrime("p");
+  const q = await genPrime("q", p);
+  await step(`p = ${p}`, "result");
+  await step(`q = ${q}`, "result");
+
+  // Step 2: modulus
+  say("STEP 2: Compute the modulus n = p * q", "head");
+  const n = p * q;
+  await step(`n = ${p} * ${q} = ${n}`, "result");
+
+  // Step 3: totient
+  say("STEP 3: Compute the totient phi(n) = (p - 1) * (q - 1)", "head");
+  const phi = (p - 1n) * (q - 1n);
+  await step(`phi(n) = (${p} - 1) * (${q} - 1) = ${p - 1n} * ${q - 1n} = ${phi}`, "result");
+
+  // Step 4: public exponent
+  say("STEP 4: Pick a random public exponent e with 1 < e < phi(n) and gcd(e, phi(n)) = 1", "head");
+  let e;
+  for (;;) {
+    e = randRange(3n, phi);
+    const g = gcd(e, phi);
+    if (g === 1n) {
+      await step(`   try e = ${e}: gcd(${e}, ${phi}) = 1 -> coprime, ACCEPTED`, "good");
+      break;
+    }
+    await step(`   try e = ${e}: gcd(${e}, ${phi}) = ${g} -> shares a factor, rejected`, "dim");
+  }
+  await step(`e = ${e}`, "result");
+
+  // Step 5: private exponent via extended Euclid
+  say("STEP 5: Compute the private exponent d so that (d * e) mod phi(n) = 1", "head");
+  await step("Using the extended Euclidean algorithm on (phi, e):", "info");
+  let oldR = phi, r = e, oldT = 0n, t = 1n;
+  while (r !== 0n) {
+    const quo = oldR / r;
+    await step(`   ${oldR} = ${quo} * ${r} + ${oldR - quo * r}      (coefficient t: ${oldT} -> ${t})`, "dim");
+    [oldR, r] = [r, oldR - quo * r];
+    [oldT, t] = [t, oldT - quo * t];
+  }
+  const d = ((oldT % phi) + phi) % phi;
+  await step(`   gcd = ${oldR}, raw coefficient = ${oldT}, d = ${oldT} mod ${phi} = ${d}`, "info");
+  await step(`Check: (d * e) mod phi = (${d} * ${e}) mod ${phi} = ${(d * e) % phi}`, "good");
+  await step(`d = ${d}`, "result");
+
+  // Step 6: keys
+  say("STEP 6: Publish the keys", "head");
+  await step(`PUBLIC KEY  (e, n) = (${e}, ${n})`, "key");
+  await step(`PRIVATE KEY (d, n) = (${d}, ${n})`, "key");
+
+  // Step 7: encrypt
+  say("STEP 7: Pick a random message m < phi(n) and encrypt with c = m^e mod n", "head");
+  const m = randRange(2n, phi);
+  await step(`Random message m = ${m}`, "result");
+  await step(`Computing c = ${m}^${e} mod ${n} by square-and-multiply:`, "info");
+  const c = await modPowVerbose(m, e, n);
+  await step(`CIPHERTEXT c = ${c}`, "key");
+  await step(`Check with built-in modPow(): ${modPow(m, e, n)}`, "dim");
+
+  // Step 8: decrypt
+  say("STEP 8: Decrypt with m = c^d mod n", "head");
+  await step(`Computing m = ${c}^${d} mod ${n} by square-and-multiply:`, "info");
+  const m2 = await modPowVerbose(c, d, n);
+  await step(`DECRYPTED m = ${m2}`, "key");
+  if (m2 === m) say(`SUCCESS: decrypted value ${m2} equals the original message ${m}.`, "good");
+  else say(`FAILURE: decrypted value ${m2} differs from original message ${m}.`, "error");
+}
+
+// ---------------------------------------------------------------------------
+// Mode 2: brute-force factoring
+// ---------------------------------------------------------------------------
+function randomPrime(digits) {
+  const lo = 10n ** BigInt(digits - 1), hi = 10n ** BigInt(digits) - 1n;
+  for (;;) {
+    const cand = randRange(lo, hi + 1n) | 1n;
+    if (cand > hi) continue;
+    if (millerRabin(cand)[0]) return cand;
+  }
+}
+
+function makeSemiprime(digits) {
+  const d1 = Math.floor(digits / 2), d2 = digits - d1;
+  const lo = 10n ** BigInt(digits - 1), hi = 10n ** BigInt(digits) - 1n;
+  const tiny = [2n, 3n, 5n, 7n];
+  const pick = (d) => (d > 1 ? randomPrime(d) : tiny[Number(randBelow(4n))]);
+  for (let i = 0; i < 1000; i++) {
+    const p = pick(d1), q = pick(d2);
+    const prod = p * q;
+    if (p !== q && prod >= lo && prod <= hi) return p < q ? [p, q] : [q, p];
+  }
+  throw new Error("could not build a number with that many digits");
+}
+
+// Trial-divide by k, k+2, ... for up to `count` candidates.
+// Returns {k, i, found}: i = number of non-factors tried before stopping.
+function scanNum(nn, k, count) {
+  for (let i = 0; i < count; i++) {
+    if (nn % k === 0) return { k, i, found: true };
+    k += 2;
+  }
+  return { k, i: count, found: false };
+}
+function scanBig(n, k, count) {
+  for (let i = 0; i < count; i++) {
+    if (n % k === 0n) return { k, i, found: true };
+    k += 2n;
+  }
+  return { k, i: count, found: false };
+}
+
+const mode2 = { estTotal: 0, guessStart: null, timer: null };
+
+async function runFactor(job, digits) {
+  say("=".repeat(70), "head");
+  say(`MODE 2: Brute-force factoring of a ${digits}-digit number`, "head");
+  say("=".repeat(70), "head");
+  say("Generating two secret primes and multiplying them ...", "step");
+  await sleep(0);
+  const [p, q] = makeSemiprime(digits);
+  const n = p * q;
+  say(`Target number n (${n.toString().length} digits) = ${n}`, "result");
+  say("The attacker only knows n. Goal: find primes p and q with p * q = n.", "info");
+
+  // Use fast native Numbers when n fits in 53 bits, BigInt otherwise.
+  const small = n <= BigInt(Number.MAX_SAFE_INTEGER);
+  const nn = Number(n);
+  const scan = small ? (k, c) => scanNum(nn, k, c) : (k, c) => scanBig(n, k, c);
+  const toK = small ? (x) => Number(x) : (x) => x;
+  const step2 = small ? 2 : 2n;
+
+  // Benchmark guessing speed with the same loop used below
+  say("Benchmarking this computer's guessing speed ...", "step");
+  await sleep(0);
+  let count = 0, kb = toK(3n);
+  const t0 = performance.now();
+  while (performance.now() - t0 < 300 && !job.stopped) {
+    const r = scan(kb, 2048);
+    if (r.found) { count += r.i + 1; kb = r.k + step2; } else { count += 2048; kb = r.k; }
+  }
+  const rate = count / Math.max((performance.now() - t0) / 1000, 1e-9);
+  let worst = isqrt(n) / 2n;
+  if (worst < 1n) worst = 1n;
+  const worstNum = Number(worst);
+  const total = worstNum / rate;
+  say(`Speed: about ${fmtInt(rate)} guesses/second`, "info");
+  say(`Worst case: odd guesses up to sqrt(n) -> about ${sci(worstNum)} guesses`, "info");
+  say(`ESTIMATED TIME (worst case): ${formatDuration(total)}`, "key");
+  $("est").textContent = `${formatDuration(total)}   (~${sci(worstNum)} guesses at ${fmtInt(rate)}/s)`;
+  $("countdown").textContent = formatDuration(total);
+  mode2.estTotal = total;
+  if (job.stopped) { finishFactor(false); return; }
+
+  say("Starting guesses (trial division by 2, 3, 5, 7, 9, 11, ...)", "head");
+  const start = performance.now();
+  mode2.guessStart = start;
+  mode2.timer = setInterval(updateCountdown, 100);
+
+  let guesses = 0, found = null;
+  let k = toK(2n);
+
+  // Show the first guesses one at a time so the logic is visible.
+  while (guesses < 20 && !job.stopped) {
+    const rem = n % BigInt(k);
+    guesses++;
+    if (rem === 0n) { found = k; break; }
+    say(`guess #${guesses}: is ${k} a factor? n mod ${k} = ${rem}  -> no`, "dim");
+    await pause(job, 20);
+    k = k === toK(2n) ? toK(3n) : k + step2;
+  }
+
+  // Then go full speed, logging a sampled guess every ~50 ms.
+  while (found === null && !job.stopped) {
+    const sliceStart = performance.now();
+    while (found === null && performance.now() - sliceStart < 50) {
+      const r = scan(k, 2048);
+      guesses += r.i;
+      k = r.k;
+      if (r.found) found = k;
+    }
+    if (found !== null) break;
+    const now = performance.now();
+    const curRate = guesses / Math.max((now - start) / 1000, 1e-9);
+    say(`guess #${fmtInt(guesses)}: is ${k} a factor? n mod ${k} = ${n % BigInt(k)}  -> no`, "dim");
+    $("guesses").textContent = `${fmtInt(guesses)}   (${fmtInt(curRate)} guesses/s)`;
+    await sleep(0);
+    job.lastYield = performance.now();
+  }
+
+  const elapsed = (performance.now() - start) / 1000;
+  if (found !== null) {
+    const f = BigInt(found), other = n / f;
+    say(`guess #${fmtInt(guesses)}: is ${f} a factor? n mod ${f} = 0  -> YES!`, "good");
+    say("FACTORS FOUND", "head");
+    say(`p = ${f}`, "key");
+    say(`q = ${other}`, "key");
+    say(`Verify: ${f} * ${other} = ${f * other}  (matches n: ${f * other === n})`, "good");
+    say(`Took ${fmtInt(guesses)} guesses in ${formatDuration(elapsed)} (estimated worst case was ${formatDuration(total)}).`, "info");
+    $("guesses").textContent = fmtInt(guesses);
+    finishFactor(true);
+  } else {
+    say(`Stopped after ${fmtInt(guesses)} guesses (${formatDuration(elapsed)}).`, "error");
+    say(`(For the curious: the secret primes were p = ${p}, q = ${q})`, "dim");
+    finishFactor(false);
+  }
+}
+
+function updateCountdown() {
+  if (mode2.guessStart === null) return;
+  const remaining = mode2.estTotal - (performance.now() - mode2.guessStart) / 1000;
+  $("countdown").textContent = formatDuration(Math.max(remaining, 0));
+}
+
+function finishFactor(found) {
+  clearInterval(mode2.timer);
+  mode2.timer = null;
+  $("countdown").textContent = found ? "FACTORS FOUND" : "stopped";
+}
+
+// ---------------------------------------------------------------------------
+// UI wiring
+// ---------------------------------------------------------------------------
+let job = null;
+
+function setRunning(running) {
+  for (const id of ["run1", "run2", "bits", "delay", "digits", "tab1", "tab2"]) $(id).disabled = running;
+  $("stop1").disabled = !running;
+  $("stop2").disabled = !running;
+}
+
+async function start(fn) {
+  job = { stopped: false, lastYield: performance.now() };
+  const mine = job;
+  setRunning(true);
+  try {
+    await fn(mine);
+  } catch (err) {
+    if (err === STOP) {
+      say("Stopped.", "error");
+    } else {
+      say(`Error: ${err && err.message ? err.message : err}`, "error");
+      if (mine.isFactor) finishFactor(false);
+    }
+  } finally {
+    clearInterval(mode2.timer);
+    mode2.timer = null;
+    setRunning(false);
+    job = null;
+  }
+}
+
+const clamp = (id) => {
+  const el = $(id);
+  const v = Math.round(Number(el.value));
+  const lo = Number(el.min), hi = Number(el.max);
+  el.value = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : el.defaultValue;
+  return Number(el.value);
+};
+
+$("run1").addEventListener("click", () => {
+  const bits = clamp("bits"), delay = clamp("delay");
+  start((j) => runRSA(j, bits, delay));
+});
+
+$("run2").addEventListener("click", () => {
+  const digits = clamp("digits");
+  $("est").textContent = "calculating ...";
+  $("countdown").textContent = "-";
+  $("guesses").textContent = "0";
+  mode2.guessStart = null;
+  start((j) => { j.isFactor = true; return runFactor(j, digits); });
+});
+
+for (const id of ["stop1", "stop2"]) $(id).addEventListener("click", () => { if (job) job.stopped = true; });
+$("clear").addEventListener("click", () => { consoleEl.textContent = ""; });
+
+function showTab(n) {
+  $("tab1").classList.toggle("active", n === 1);
+  $("tab2").classList.toggle("active", n === 2);
+  $("panel1").hidden = n !== 1;
+  $("panel2").hidden = n !== 2;
+}
+$("tab1").addEventListener("click", () => showTab(1));
+$("tab2").addEventListener("click", () => showTab(2));
+
+say("Choose a mode, set the options and press the start button.", "info");
+</script>
+</body>
+</html>
