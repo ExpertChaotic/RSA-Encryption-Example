@@ -53,6 +53,14 @@
 </head>
 <body>
 
+<div class="console-wrap">
+  <div class="console-head">
+    <strong>Live console</strong>
+    <button class="btn" id="clear">Clear console</button>
+  </div>
+  <div id="console"></div>
+</div>
+
 <div>
   <div class="tabs" role="tablist">
     <button class="tab active" id="tab1" role="tab">Mode 1: RSA Keys, Encrypt &amp; Decrypt</button>
@@ -90,14 +98,6 @@
       <span class="value span" id="guesses">-</span>
     </div>
   </div>
-</div>
-
-<div class="console-wrap">
-  <div class="console-head">
-    <strong>Live console</strong>
-    <button class="btn" id="clear">Clear console</button>
-  </div>
-  <div id="console"></div>
 </div>
 
 <script>
